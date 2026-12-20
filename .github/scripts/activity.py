@@ -235,12 +235,13 @@ def render_lablog(d, rows=6):
     sums = [sum(c for _, c in w) for w in weeks]
     peak = max(sums) or 1
     sx, sw, sh = 32, 880, 64
-    b.append(f'<text x="{sx}" y="{strip_y}" font-family="{MONO}" font-size="13" fill="{SUB}">contributions per week, last 52 weeks</text>')
+    b.append(f'<text x="{sx}" y="{strip_y}" font-family="{MONO}" font-size="13" fill="{SUB}">contributions per week, last 52 weeks (√ scale)</text>')
     bw = sw / max(len(sums), 1)
     for i, v in enumerate(sums):
-        h = max(2, sh * v / peak) if v else 2
+        frac = (v / peak) ** 0.5  # square root, so one busy week does not flatten the rest
+        h = max(2, sh * frac) if v else 2
         col = G if v else "#1b2420"
-        b.append(f'<rect x="{sx + i*bw:.1f}" y="{strip_y + 14 + sh - h:.1f}" width="{bw-3:.1f}" height="{h:.1f}" rx="2" fill="{col}" fill-opacity="{0.35 + 0.65 * v / peak:.2f}"/>')
+        b.append(f'<rect x="{sx + i*bw:.1f}" y="{strip_y + 14 + sh - h:.1f}" width="{bw-3:.1f}" height="{h:.1f}" rx="2" fill="{col}" fill-opacity="{0.35 + 0.65 * frac:.2f}"/>')
     tiles = [(f'{d["total"]:,}', "contribs / year"), (str(d["repos"]), "public repos")]
     for i, (v, lab) in enumerate(tiles):
         x, y = 950 + i * 154, strip_y - 6
