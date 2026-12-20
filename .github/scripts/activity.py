@@ -8,11 +8,13 @@ import datetime as dt
 import json
 import os
 import random
+import re
 import sys
 import urllib.request
 
 LOGIN = os.environ.get("PROFILE_LOGIN", "sakshamg251206")
 OUT = os.environ.get("OUT_DIR", "dist")
+TRIVIAL = re.compile(r"^(merge\b|initial commit|first commit|add files via upload|update readme(\.md)?$|update [\w./-]+\.md$|wip\b|\.$|readme$)", re.I)
 SKIP_LANGS = {"Jupyter Notebook", "HTML", "CSS", "SCSS", "Makefile", "Dockerfile", "Procfile", "TeX", "Shell"}
 
 SANS = "'Segoe UI', -apple-system, Helvetica, Arial, sans-serif"
@@ -23,9 +25,14 @@ LEVELS = ["#161b22", "#0e4429", "#006d32", "#26a641", "#39d98a"]
 QUERY = """
 query($login: String!) {
   user(login: $login) {
-    repositories(ownerAffiliations: OWNER, isFork: false, privacy: PUBLIC, first: 100) {
+    repositories(ownerAffiliations: OWNER, isFork: false, privacy: PUBLIC, first: 100,
+                 orderBy: {field: PUSHED_AT, direction: DESC}) {
       totalCount
-      nodes { languages(first: 10, orderBy: {field: SIZE, direction: DESC}) { edges { size node { name color } } } }
+      nodes {
+        name
+        languages(first: 10, orderBy: {field: SIZE, direction: DESC}) { edges { size node { name color } } }
+        defaultBranchRef { target { ... on Commit { history(first: 8) { nodes { messageHeadline committedDate } } } } }
+      }
     }
     contributionsCollection {
       contributionCalendar { totalContributions weeks { contributionDays { contributionCount date } } }
@@ -47,8 +54,13 @@ def fetch():
     u = body["data"]["user"]
     weeks = [[(d["date"], d["contributionCount"]) for d in w["contributionDays"]]
              for w in u["contributionsCollection"]["contributionCalendar"]["weeks"]]
-    langs = {}
+    langs, log = {}, []
     for repo in u["repositories"]["nodes"]:
+        ref = repo.get("defaultBranchRef") or {}
+        commits = ((ref.get("target") or {}).get("history") or {}).get("nodes") or []
+        pick = next((c for c in commits if not TRIVIAL.match(c["messageHeadline"])), None)
+        if pick and repo["name"] != LOGIN:
+            log.append((pick["committedDate"], repo["name"], pick["messageHeadline"]))
         for e in repo["languages"]["edges"]:
             name = e["node"]["name"]
             if name in SKIP_LANGS:
@@ -60,6 +72,7 @@ def fetch():
         "total": u["contributionsCollection"]["contributionCalendar"]["totalContributions"],
         "repos": u["repositories"]["totalCount"],
         "langs": langs,
+        "log": sorted(log, reverse=True),
     }
 
 
@@ -72,7 +85,13 @@ def demo():
     weeks = [list(zip(days[i:i + 7], counts[i:i + 7])) for i in range(0, len(days), 7)]
     langs = {"Python": (900, "#3572A5"), "TypeScript": (300, "#3178c6"), "C++": (160, "#f34b7d"),
              "JavaScript": (120, "#f1e05a"), "Shell": (20, "#89e051")}
-    return {"weeks": weeks, "total": sum(counts), "repos": 17, "langs": langs}
+    log = [("2026-12-06T13:21:05Z", "hush", "the demo video's real URL, in the README header, the judges' list and the submission sheet"),
+           ("2026-11-12T17:21:10Z", "patchscope-cf", "Accept an externally supplied code graph, so the counterfactual test is not tied to import edges"),
+           ("2026-10-24T21:40:26Z", "LocalServe", "Complete LocalServe minimum benchmark and publish reproducible results"),
+           ("2026-10-24T12:54:47Z", "AgentPass", "results: publish every task and trial outcome in PNG and SVG"),
+           ("2026-10-05T09:25:13Z", "mean-reversion-half-life", "docs: add Zenodo DOI (10.5281/zenodo.23157543) to README, CITATION.cff and paper"),
+           ("2026-10-04T15:00:06Z", "shadowfill", "docs: the status page no longer describes unpushed work")]
+    return {"weeks": weeks, "total": sum(counts), "repos": 25, "langs": langs, "log": log}
 
 
 def streaks(weeks):
@@ -175,9 +194,69 @@ def render(d):
             f'aria-label="Contribution activity"><title>Contribution activity</title>{"".join(b)}</svg>\n')
 
 
+def ago(iso, now):
+    t = dt.datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    days = (now - t).days
+    if days < 1:
+        return "today"
+    if days < 60:
+        return f"{days} d ago"
+    return f"{days // 30} mo ago"
+
+
+def clip(s, n):
+    return s if len(s) <= n else s[: n - 1].rstrip() + "…"
+
+
+def render_lablog(d, rows=6):
+    """What I pushed most recently, one line per repository, plus a weekly activity strip."""
+    now = dt.datetime.now(dt.timezone.utc)
+    log = d["log"][:rows]
+    W, rh, top = 1280, 46, 92
+    strip_y = top + len(log) * rh + 34
+    H = strip_y + 128
+    b = [f'<rect x="1" y="1" width="{W-2}" height="{H-2}" rx="18" fill="{CARD}" stroke="{LINE}" stroke-width="2"/>',
+         f'<rect x="28" y="28" width="16" height="16" rx="4" fill="{G}" fill-opacity="0.18" stroke="{G}" stroke-width="1.5"/>',
+         f'<path d="M31 32 l4 4 -4 4 M37 41 h5" stroke="{G}" stroke-width="1.8" fill="none"/>',
+         f'<text x="56" y="42" font-family="{SANS}" font-size="20" font-weight="600" fill="{FG}">Lab Log</text>',
+         f'<text x="{W-28}" y="42" text-anchor="end" font-family="{MONO}" font-size="14" fill="{MUT}">latest commit per repo · rebuilt daily by GitHub Actions</text>',
+         f'<text x="32" y="{top-14}" font-family="{MONO}" font-size="14" fill="{G}">$ git log --latest --all-repos</text>']
+    for i, (when, repo, msg) in enumerate(log):
+        y = top + i * rh
+        b.append(f'<rect x="20" y="{y}" width="{W-40}" height="{rh-6}" rx="8" fill="#0a0f0d" stroke="{LINE}"/>')
+        day = dt.datetime.fromisoformat(when.replace("Z", "+00:00")).strftime("%b %d")
+        b.append(f'<text x="36" y="{y+26}" font-family="{MONO}" font-size="14" fill="{MUT}">{day}</text>')
+        b.append(f'<circle cx="112" cy="{y+20}" r="4" fill="{G}" fill-opacity="{1 - i*0.12:.2f}"/>')
+        b.append(f'<text x="128" y="{y+26}" font-family="{MONO}" font-size="15" font-weight="700" fill="{G}">{esc(clip(repo, 26))}</text>')
+        b.append(f'<text x="390" y="{y+26}" font-family="{SANS}" font-size="16" fill="{FG}">{esc(clip(msg, 84))}</text>')
+        b.append(f'<text x="{W-36}" y="{y+26}" text-anchor="end" font-family="{MONO}" font-size="13" fill="{SUB}">{ago(when, now)}</text>')
+    # weekly contributions strip
+    weeks = d["weeks"][-52:]
+    sums = [sum(c for _, c in w) for w in weeks]
+    peak = max(sums) or 1
+    sx, sw, sh = 32, 880, 64
+    b.append(f'<text x="{sx}" y="{strip_y}" font-family="{MONO}" font-size="13" fill="{SUB}">contributions per week, last 52 weeks</text>')
+    bw = sw / max(len(sums), 1)
+    for i, v in enumerate(sums):
+        h = max(2, sh * v / peak) if v else 2
+        col = G if v else "#1b2420"
+        b.append(f'<rect x="{sx + i*bw:.1f}" y="{strip_y + 14 + sh - h:.1f}" width="{bw-3:.1f}" height="{h:.1f}" rx="2" fill="{col}" fill-opacity="{0.35 + 0.65 * v / peak:.2f}"/>')
+    tiles = [(f'{d["total"]:,}', "contribs / year"), (str(d["repos"]), "public repos")]
+    for i, (v, lab) in enumerate(tiles):
+        x, y = 950 + i * 154, strip_y - 6
+        b.append(f'<rect x="{x}" y="{y}" width="144" height="86" rx="12" fill="#0a0f0d" stroke="{G}" stroke-opacity="0.4"/>')
+        b.append(f'<text x="{x+16}" y="{y+42}" font-family="{SANS}" font-size="28" font-weight="700" fill="{G}">{esc(v)}</text>')
+        b.append(f'<text x="{x+16}" y="{y+66}" font-family="{MONO}" font-size="12" fill="{SUB}">{esc(lab)}</text>')
+    b.append(f'<text x="{W-28}" y="{H-14}" text-anchor="end" font-family="{MONO}" font-size="12" fill="{MUT}">updated {dt.date.today().isoformat()}</text>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" '
+            f'aria-label="Lab log: latest commits"><title>Lab log: latest commit in each recently pushed repository</title>{"".join(b)}</svg>\n')
+
+
 if __name__ == "__main__":
     data = demo() if "--demo" in sys.argv else fetch()
     os.makedirs(OUT, exist_ok=True)
     with open(os.path.join(OUT, "activity.svg"), "w") as f:
         f.write(render(data))
+    with open(os.path.join(OUT, "lablog.svg"), "w") as f:
+        f.write(render_lablog(data))
     print("wrote", os.path.join(OUT, "activity.svg"), "total", data["total"], "repos", data["repos"])
